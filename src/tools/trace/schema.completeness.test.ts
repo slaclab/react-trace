@@ -293,6 +293,7 @@ function everything(): Plot {
         max: 120,
         logScale: true,
         visible: false,
+        showRuler: false,
         units: 'A',
         unitLabel: 'amp',
       }),
