@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 //
 // The side legend on a mounted plot: a table next to the chart wrapper, beside
-// it in a wide panel and below it in a narrow one; a row (or an entry of the
-// legend below the plot) puts its curve in focus, which moves the ruler when
-// Rulers is on "Focused curve"; and an image of the plot shows the chart's own
+// it in a wide panel and below it in a narrow one; a row puts its curve in
+// focus, which moves the ruler when Rulers is on "Focused curve", and in that
+// mode so does an entry of the legend below the plot (in any other mode that
+// click does nothing); and an image of the plot shows the chart's own
 // legend. Mounts SinglePlot over the fake-instance pattern of
 // PlotArea.focus.test.tsx.
 import { useState } from 'react';
@@ -341,8 +342,28 @@ describe('a click on an entry of the legend below the plot', () => {
     expect(rulers()).toEqual(['ax2']);
   });
 
+  it.each([
+    ['unset', undefined],
+    ['all axes', 'all' as const],
+  ])('with rulers %s does nothing: no focus moves, and no curve is toggled', (_n, mode) => {
+    const { chartEl, onFocusTrace, rulers } = mountPlot(
+      makePlot({ legendPlacement: undefined, rulers: mode })
+    );
+    const reachedChart = vi.fn();
+    chartEl.addEventListener('click', reachedChart);
+    act(() => fireChartEvent('mouseover', entry('PV:t2')));
+    fireEvent.click(chartEl);
+    // The chart never sees a click on an entry, in any mode
+    // (PlotArea.legendClick.test.tsx).
+    expect(reachedChart).not.toHaveBeenCalled();
+    expect(onFocusTrace).not.toHaveBeenCalled();
+    expect(rulers()).toEqual(['ax1', 'ax2']);
+  });
+
   it('control: a click anywhere else reaches the chart and moves no focus', () => {
-    const { chartEl, onFocusTrace } = mountPlot(makePlot({ legendPlacement: undefined }));
+    const { chartEl, onFocusTrace } = mountPlot(
+      makePlot({ legendPlacement: undefined, rulers: 'focus' })
+    );
     const reachedChart = vi.fn();
     chartEl.addEventListener('click', reachedChart);
     fireEvent.click(chartEl);

@@ -179,6 +179,10 @@ describe('the chart legend under a side legend', () => {
     const below = legendOf(plotWith(traces));
     const side = legendOf(plotWith(traces, { legendPlacement: 'side' }));
     expect(below.show).toBe(true);
+    // No click on a legend entry hides a curve, so neither option names a
+    // selection.
+    expect(below).not.toHaveProperty('selected');
+    expect(side).not.toHaveProperty('selected');
     expect(plain({ ...side, show: true })).toEqual(plain(below));
   });
 
