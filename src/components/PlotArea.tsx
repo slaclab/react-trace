@@ -297,6 +297,7 @@ export function annotationMountProps(
   | 'onCommitAnnotations'
   | 'onAnnotationsHidden'
   | 'onPlotView'
+  | 'onPlotLayout'
   | 'focusedTraceId'
   | 'onFocusTrace'
 > {
@@ -306,6 +307,7 @@ export function annotationMountProps(
     onCommitAnnotations,
     onAnnotationsHidden,
     onPlotView,
+    onPlotLayout,
     onFocusTrace,
   } = channel;
   return {
@@ -326,6 +328,9 @@ export function annotationMountProps(
       ? (on: boolean) => onAnnotationsHidden(plotId, on)
       : undefined,
     onPlotView: onPlotView ? (patch: Partial<PlotView>) => onPlotView(plotId, patch) : undefined,
+    onPlotLayout: onPlotLayout
+      ? (patch: Partial<PlotLayout>) => onPlotLayout(plotId, patch)
+      : undefined,
     focusedTraceId: channel.focusedTraceByPlot?.get(plotId) ?? null,
     onFocusTrace: onFocusTrace ? (traceId: string) => onFocusTrace(plotId, traceId) : undefined,
   };
@@ -420,6 +425,8 @@ interface SinglePlotProps {
   onAnnotationsHidden?: (on: boolean) => void;
   /** Patches this plot's view settings from the strip (tooltip, drag mode). */
   onPlotView?: (patch: Partial<PlotView>) => void;
+  /** Sets this plot's rulers or legend from its right-click menu. */
+  onPlotLayout?: (patch: Partial<PlotLayout>) => void;
   /**
    * This plot's position in the plot list. Embedded, only the first plot is
    * saved in the tile; the status line of any other says so.
@@ -465,6 +472,7 @@ export function SinglePlot({
   onAnnotationsHidden,
   onPlotView,
   plotIndex,
+  onPlotLayout,
   focusedTraceId,
   onFocusTrace,
 }: SinglePlotProps) {
@@ -1325,6 +1333,7 @@ export function SinglePlot({
         colorMode,
         drawingsHidden: annotationsHidden === true,
         resetView,
+        onPlotLayout,
       }),
   });
   // A right-click on a legend entry: that curve's menu.
