@@ -21,6 +21,7 @@ import { nsToMs, resolveTimeWindow, type TimeWindowNs } from '../api/time';
 import { tooltipOption, type ReadoutDock } from '../plot/readoutDock';
 import { lowerBound } from '../tools/trace/drawing/snap';
 import { LEGEND_MENU_OPTION } from '../tools/contextMenu';
+import { AXIS_BADGE_GAP, AXIS_BADGE_SIZE } from '../tools/trace/plot/AxisBadges';
 import { echartsLineType, echartsSymbol } from '../curveStyle';
 import { axisTitle } from '../embed/plotConfig';
 import { traceLabel } from '../traceLabel';
@@ -155,6 +156,35 @@ export const GRID_TOP = 40;
 export const GRID_BOTTOM = 60;
 // Gap between a pinned tooltip and the grid's top-right corner.
 const PIN_INSET = 8;
+
+/** Tidy rulers: the longest tick label, in characters. */
+export const TIDY_TICK_CHARS = 6;
+// Tidy rulers: the title runs level above its ruler, on the line over the
+// auto-scale badge, and is cut to the room one ruler has.
+const TIDY_TITLE_GAP = AXIS_BADGE_GAP + AXIS_BADGE_SIZE + 2;
+const TIDY_TITLE_WIDTH = AXIS_OFFSET - 8;
+
+/**
+ * A tick label of at most `TIDY_TICK_CHARS` characters: the value at the most
+ * significant digits (four at most) that fit, plain or in exponent form
+ * (`1.23e6`). Ticks closer together than the digits that fit can tell apart
+ * print the same label. Only a negative value with a three-digit exponent has
+ * no form that short.
+ */
+export function formatTidyTick(v: number): string {
+  if (!Number.isFinite(v)) return String(v);
+  if (v === 0) return '0';
+  let shortest = '';
+  for (let digits = 4; digits >= 1; digits--) {
+    const rounded = Number(v.toPrecision(digits));
+    for (const text of [String(rounded), rounded.toExponential()]) {
+      const label = text.replace('e+', 'e');
+      if (label.length <= TIDY_TICK_CHARS) return label;
+      shortest = label;
+    }
+  }
+  return shortest;
+}
 
 export interface PlotLayout {
   /** ECharts links series to axes by index: yAxis slot per visible axis id. */
@@ -580,6 +610,36 @@ export function buildPlotOption({
   const axisLabel = { ...axisStyle.axisLabel, fontFamily };
   const nameTextStyle = { ...axisStyle.nameTextStyle, fontFamily };
 
+  const tidy = plot.tidyRulers === true;
+  // Colour rulers: a ruler that carries one drawn curve (a formula counts)
+  // takes that curve's colour for its line, ticks, labels and title. A shared
+  // ruler, or one with no curve, keeps the theme's. Each helper returns
+  // nothing for those, so the option then has no extra key.
+  const rulerColor = (axis: Axis): string | undefined => {
+    if (plot.colorRulers !== true) return undefined;
+    const drawn = orderedTraces.filter((t) => t.axisId === axis.id);
+    return drawn.length === 1 ? drawn[0].color : undefined;
+  };
+  const rulerText = (axis: Axis) => {
+    const color = rulerColor(axis);
+    return color === undefined ? {} : { color };
+  };
+  const rulerLine = (axis: Axis) => {
+    const color = rulerColor(axis);
+    return color === undefined ? {} : { lineStyle: { ...axisStyle.axisLine.lineStyle, color } };
+  };
+  const rulerTicks = (axis: Axis) => {
+    const color = rulerColor(axis);
+    return color === undefined
+      ? {}
+      : {
+          axisTick: {
+            ...axisStyle.axisTick,
+            lineStyle: { ...axisStyle.axisTick.lineStyle, color },
+          },
+        };
+  };
+
   // CanopyChart takes an EChartsOption. `satisfies` checks the option against
   // it and types its literals and callbacks, while PlotOption keeps the exact
   // shape built here for the Code tab and the tests.
@@ -641,12 +701,19 @@ export function buildPlotOption({
             type: axis.logScale ? 'log' : 'value',
             name: axisTitle(axis),
             ...axisStyle,
-            nameTextStyle: { ...nameTextStyle, fontSize: 11 },
+            ...rulerTicks(axis),
+            nameTextStyle: { ...nameTextStyle, fontSize: 11, ...rulerText(axis) },
             // Run the title vertically alongside its own axis line so titles never
             // collide when multiple axes share a side. nameGap clears the labels.
-            nameLocation: 'middle',
-            nameRotate: 90,
-            nameGap: AXIS_NAME_GAP,
+            // Tidy rulers set it level above the ruler instead.
+            ...(tidy
+              ? {
+                  nameLocation: 'end' as const,
+                  nameRotate: 0,
+                  nameGap: TIDY_TITLE_GAP,
+                  nameTruncate: { maxWidth: TIDY_TITLE_WIDTH, ellipsis: '…' },
+                }
+              : { nameLocation: 'middle' as const, nameRotate: 90, nameGap: AXIS_NAME_GAP }),
             position: axis.orientation,
             offset: (sideIndexMap.get(axis.id) ?? 0) * AXIS_OFFSET,
             min: axis.autoScale ? undefined : axis.min,
@@ -655,11 +722,19 @@ export function buildPlotOption({
             axisLabel: {
               ...axisLabel,
               fontSize: plot.tickFontSize,
-              formatter: axis.autoScale ? formatAxisTick : spanTickFormatter(axis.min, axis.max),
+              // Tidy rulers cut every label short; else a set range rounds its
+              // edge labels to the span.
+              formatter: tidy
+                ? formatTidyTick
+                : axis.autoScale
+                  ? formatAxisTick
+                  : spanTickFormatter(axis.min, axis.max),
+              ...(tidy ? { hideOverlap: true } : {}),
+              ...rulerText(axis),
             },
             // ECharts hides axisLine on secondary y-axes by default; force it on so
             // every stacked axis shows its own vertical line next to its labels.
-            axisLine: { ...axisStyle.axisLine, show: true },
+            axisLine: { ...axisStyle.axisLine, show: true, ...rulerLine(axis) },
             splitLine: {
               // Horizontal gridlines are a property of the grid, not each axis: with
               // multiple Y axes on differing scales their ticks fall at different
