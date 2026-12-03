@@ -54,8 +54,15 @@ import {
   legendPlacementOf,
   withLegendPlacement,
 } from '../plotView';
-import { DEFAULT_PALETTE_ID, colorForIndex, paletteOf, withPalette } from '../../../palettes';
-import { rememberPaletteId } from '../../../state/paletteStore';
+import {
+  DEFAULT_PALETTE_ID,
+  THEME_PALETTE_ID,
+  colorForIndex,
+  hostPalette,
+  paletteOf,
+  withPalette,
+} from '../../../palettes';
+import { forgetPaletteId, rememberPaletteId } from '../../../state/paletteStore';
 import { effectiveBackground } from '../../../plotBackground';
 import { createElement } from 'react';
 import { statisticsFields } from '../../../statistics/fields';
@@ -81,6 +88,15 @@ import type {
   ToolContext,
   ToolUi,
 } from '../../../workbench/types';
+
+/**
+ * The id the Palette field shows for `plot`: the palette it states, else the
+ * automatic one, which is the host theme's ("Theme") while the host supplies
+ * series colours and the default otherwise.
+ */
+function shownPaletteId(plot: Pick<Plot, 'palette'>): string {
+  return plot.palette ?? (hostPalette() ? THEME_PALETTE_ID : DEFAULT_PALETTE_ID);
+}
 
 /**
  * `plot` with every curve back at its own palette's colour by position (the
@@ -596,20 +612,25 @@ export function createPlotSchema<
       // The plot's own palette. A pick recolours, by slot, every curve
       // still at a colour of the old palette; user-set colours stay. A
       // re-pick of the current palette (the control's swatch strip) puts
-      // every curve back at its palette colour, user-set ones included. A
-      // pick is also remembered as the user's palette, which added plots and
-      // a fresh tab open in (`rememberPaletteId`).
-      get: (ctx): string => read(ctx, (p) => p.palette ?? DEFAULT_PALETTE_ID, DEFAULT_PALETTE_ID),
+      // every curve back at its palette colour, user-set ones included.
+      // A plot that states none follows the automatic palette: the host
+      // theme's ("Theme") while the host supplies series colours, else the
+      // default. Picking "Theme" states none; picking any other, the default
+      // included, states it. A pick is also remembered as the user's
+      // palette, which added plots and a fresh tab open in
+      // (`rememberPaletteId`); picking "Theme" forgets it, so they follow the
+      // automatic palette again.
+      get: (ctx): string => read(ctx, shownPaletteId, DEFAULT_PALETTE_ID),
       set: (ctx, paletteId: string) => {
         const target = ctx.target;
+        const next = paletteId === THEME_PALETTE_ID ? undefined : paletteId;
         ctx.update((state) =>
           updateBoundPlot(state, target, (p) =>
-            (p.palette ?? DEFAULT_PALETTE_ID) === paletteId
-              ? withPaletteColours(p)
-              : withPalette(p, paletteId)
+            shownPaletteId(p) === paletteId ? withPaletteColours(p) : withPalette(p, next)
           )
         );
-        rememberPaletteId(paletteId);
+        if (next === undefined) forgetPaletteId();
+        else rememberPaletteId(next);
       },
       ...plotPaletteDot<S, M, U>(),
       render: ({ value, onChange, id }) =>

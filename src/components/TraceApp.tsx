@@ -46,8 +46,8 @@ import {
 import { useFormulaSeries, type FormulaSeriesResult } from '../hooks/useFormulaSeries';
 import type { TimeWindowNs } from '../api/time';
 import { relativeRangeMs, resolveTimeWindow } from '../api/time';
-import { useHostThemeId } from '../state/colorMode';
-import { colorForIndex, paletteOf } from '../palettes';
+import { useHostSeries, useHostThemeId } from '../state/colorMode';
+import { automaticPalette, colorForIndex, paletteOf, withAutomaticColours } from '../palettes';
 import { withFilePalette } from '../io/paletteInference';
 import { downloadBlob, downloadDataUrl, pickFile } from '../io/download';
 import {
@@ -415,6 +415,25 @@ export function TraceApp() {
     pv?: string;
   }>({ open: false, minimized: false, detached: false });
   const { colorMode } = useColorMode();
+  // The automatic palette: the host theme's series colours in the current
+  // mode, else the built-in default. When it changes (the host's colours
+  // arrive, the mode flips) the automatic curves of every plot follow it by
+  // slot; a plot that states a palette and a colour the user set stay. The
+  // colours are not part of the `plot=` config (plotConfig.ts writes an
+  // automatic colour as absent), so this posts no query, and it is no undo
+  // step.
+  const hostSeries = useHostSeries();
+  const automatic = automaticPalette(hostSeries, colorMode);
+  const automaticRef = useRef(automatic);
+  useEffect(() => {
+    const from = automaticRef.current;
+    if (from === automatic) return;
+    automaticRef.current = automatic;
+    setTool((s) => {
+      const next = s.plots.map((p) => withAutomaticColours(p, automatic, from));
+      return next.every((p, i) => p === s.plots[i]) ? s : { ...s, plots: next };
+    });
+  }, [automatic]);
   const elogConfig = useElogConfig();
   const capabilities = useTraceCapabilities();
   // E-Log post dialog. `captured` holds the plot PNGs snapshotted at open time
@@ -930,9 +949,12 @@ export function TraceApp() {
     }
     unitLookups.abortAll();
     // A `.trc.json` plot opens in the palette it states, else the one its curve
-    // colours imply; a legacy `.trc` opens in the default palette.
+    // colours imply; a legacy `.trc` states none. Either way the automatic
+    // colours are brought to the automatic palette in force.
     const loadedPlots =
-      result.source === 'native' ? result.plots.map(withFilePalette) : result.plots;
+      result.source === 'native'
+        ? result.plots.map(withFilePalette)
+        : result.plots.map((p) => withAutomaticColours(p));
     // A newly opened workspace starts with empty undo rings.
     setTool({
       plots: loadedPlots,
