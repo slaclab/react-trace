@@ -55,7 +55,10 @@ import {
   type DrawingHost,
 } from '../annotations/host/useDrawingHost';
 import { useTraceHostConfig } from '../tools/trace/drawing/useTraceHostConfig';
-import { tracePlotView } from '../tools/trace/plotView';
+import { legendPlacementOf, tracePlotView } from '../tools/trace/plotView';
+import { SideLegend } from '../plot/SideLegend';
+import { sideLegendStacks } from '../plot/sideLegendLayout';
+import { sideLegendRows } from './sideLegendRows';
 import type { PlotView } from '../plot/plotToggles';
 import { useTraceDrawingDocument } from '../tools/trace/drawing/document';
 import { RangeControls } from '../tools/trace/plot/RangeControls';
@@ -108,7 +111,7 @@ import {
   type AxisHitZone,
   type GridBand,
 } from './axisHitTest';
-import { drawnTraces, rulerSettings } from './effectiveRulers';
+import { drawnTraces, focusedTrace, rulerSettings } from './effectiveRulers';
 import {
   notArchivedPvs,
   buildPlotOption,
@@ -532,6 +535,14 @@ export function SinglePlot({
   // DOM (and so its read-out box) at the wrapper's origin, for as long as the
   // plot is mounted.
   const chartHostRef = useRef<HTMLDivElement>(null);
+  // The whole panel (chart, side legend, status line): its width decides
+  // whether a side legend sits beside the plot or below it. It does not change
+  // when the legend moves, so the choice cannot flip back and forth.
+  const [panelCallbackRef, panelWidth] = useElementWidth();
+  const sideLegendShown = legendPlacementOf(plot) === 'side';
+  const sideLegendStacked = sideLegendShown && sideLegendStacks(panelWidth);
+  const sideLegendBeside = sideLegendShown && !sideLegendStacked;
+  const sideLegendRef = useLatest(sideLegendShown);
   // The drawing rail stops pointerdown, so the wrapper's focus-on-press never
   // sees a rail press: arming focuses the root here.
   const focusPlotRoot = useCallback(() => {
@@ -723,6 +734,8 @@ export function SinglePlot({
       getDataURL: (opts) => liveChart()?.getDataURL(opts) ?? '',
       getWidth: () => liveChart()?.getWidth() ?? 0,
       getHeight: () => liveChart()?.getHeight() ?? 0,
+      // A capture of a plot with a side legend shows the chart's own legend.
+      setOption: (option) => liveChart()?.setOption(option),
     };
     const source: PngSource = {
       async getDataURL(opts) {
@@ -733,7 +746,9 @@ export function SinglePlot({
           root,
           chart,
           opts?.backgroundColor ?? theme.bg,
-          opts?.pixelRatio ?? PLOT_CAPTURE_PIXEL_RATIO
+          opts?.pixelRatio ?? PLOT_CAPTURE_PIXEL_RATIO,
+          false,
+          sideLegendRef.current
         );
       },
     };
@@ -1297,9 +1312,44 @@ export function SinglePlot({
     });
   };
   const legendMenu = useLatest(onLegend);
-  // A left-click on a legend entry toggles nothing (`LegendMenu`).
-  const [legend] = useState(() => new LegendMenu((name, e) => legendMenu.current(name, e)));
+  // A left-click on a legend entry toggles nothing and puts its curve in focus
+  // (`LegendMenu`, with `blockClick` on the chart host below).
+  const onLegendClick = (name: string) => {
+    const trace = plot.traces.find((t) => traceLabel(t, plot.traces) === name);
+    if (trace) onFocusTrace?.(trace.id);
+  };
+  const legendClick = useLatest(onLegendClick);
+  const [legend] = useState(
+    () =>
+      new LegendMenu(
+        (name, e) => legendMenu.current(name, e),
+        (name) => legendClick.current(name)
+      )
+  );
   const chartEvents = legend.events;
+  // The legend as a table beside the plot, or below it in a narrow panel.
+  const sideLegend = sideLegendShown ? (
+    <SideLegend
+      rows={sideLegendRows(plot, liveResults)}
+      focusedId={focusedTrace(plot, focusedTraceId)?.id}
+      onFocus={onFocusTrace}
+      onMenu={(id, e) => {
+        const opened = menus?.openSignals([id], {
+          x: e.clientX,
+          y: e.clientY,
+          target: wrapRef.current?.ownerDocument.body,
+        });
+        if (opened) e.preventDefault();
+      }}
+      theme={{
+        text: theme.axisLabel,
+        muted: theme.axisName,
+        line: theme.splitLine,
+        background: theme.bg,
+      }}
+      stacked={sideLegendStacked}
+    />
+  ) : null;
   return (
     // data-plot-id lets capturePlotPng find this plot's wrapper in the
     // document (print snapshots, PNG export) and the chart registered for it.
@@ -1308,7 +1358,26 @@ export function SinglePlot({
     // targets it over the in-window one, which shares the same data-plot-id.
     // The flex column puts the status line BELOW the wrapper: the wrapper
     // keeps the remaining height and still exactly overlays the canvas.
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%' }}>
+    // A side legend is a sibling between the wrapper and the status line,
+    // never inside the wrapper, so nothing of the chart's overlay or pointer
+    // handling covers it. In a narrow panel it stacks in the same column;
+    // beside the plot the root is a two-column grid instead, the table in the
+    // second column (it places itself, SideLegend.tsx) and the wrapper and the
+    // status line in the first.
+    <div
+      ref={panelCallbackRef}
+      style={
+        sideLegendBeside
+          ? {
+              display: 'grid',
+              gridTemplateColumns: 'minmax(0, 1fr) auto',
+              gridTemplateRows: 'minmax(0, 1fr) auto',
+              height: '100%',
+              width: '100%',
+            }
+          : { display: 'flex', flexDirection: 'column', height: '100%', width: '100%' }
+      }
+    >
       <div
         ref={wrapCallbackRef}
         data-plot-id={plot.id}
@@ -1321,6 +1390,7 @@ export function SinglePlot({
           minHeight: 0,
           width: '100%',
           outline: 'none',
+          ...(sideLegendBeside ? { minWidth: 0 } : {}),
         }}
       >
         {/* data-chart-host: the chart's own slot, wherever chrome mounts in
@@ -1414,6 +1484,7 @@ export function SinglePlot({
           />
         )}
       </div>
+      {sideLegend}
       {plot.showStatusLine !== false && (
         <DrawingStatusLine host={host} plotIndex={plotIndex} embedded={embedded} />
       )}
