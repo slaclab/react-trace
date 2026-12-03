@@ -166,12 +166,12 @@ Move the mouse over the plot to see the data tooltip (①) with each trace's val
   <a class="glightbox" href="../images/read_values.png"><img src="../images/read_values.png" alt="Data tooltip and Y-axis zoom area" style="width:70%; border-radius:0.5rem;"></a>
 </div>
 
-The legend below the plot lists the visible traces. Clicking an entry doesn't hide a trace: it puts that trace in focus (see [Rulers](#rulers)). To hide a trace use the eye on its card, or right-click the entry for the trace's menu (see [Right-click menus](../workbench.md#right-click)).
+The legend below the plot lists the visible traces. Clicking it doesn't hide a trace; use the eye on the trace's card instead. With **Rulers** on **Focused curve** a click on an entry puts that trace in focus (see [Rulers](#rulers)). Right-click an entry for the trace's menu (see [Right-click menus](../workbench.md#right-click)).
 
 **Legend**, in **Display**, sets where the legend sits:
 
 - **Bottom** — the row of names below the plot.
-- **Side** — a table beside the plot, one row per visible trace: its colour, its name, its live value (with **Live value in legend** on), the range of its axis (**auto** while the axis fits itself to the data) and the trace's **Description**, when it has one. Click a name to put that trace in focus, or right-click a row for the trace's menu. On a narrow plot the table moves below the plot. A saved image of the plot shows the row of names instead of the table.
+- **Side** — a table beside the plot, one row per visible trace: its colour, its name, its live value (with **Live value in legend** on), the range of its axis (**auto** while the axis fits itself to the data) and the trace's **Description**, when it has one. A row takes two lines: the name on the first, the description, the value and the range on the second. A name too long for its line is cut, and shown whole when you hover over it; the value with its unit and the range are always shown whole, at four significant digits at most. Click a name to put that trace in focus, or right-click a row for the trace's menu. On a narrow plot the table moves below the plot and takes its full width; there, when the plot is at least 480 px wide, a row is a single line, with the values and the ranges in aligned columns. A saved image of the plot shows the row of names instead of the table.
 - **Off** — no legend.
 
 ---
@@ -199,7 +199,7 @@ A plot can have several Y-axes, each with its own scale, on the left or right si
 
 A plot with many axes can spend much of its width on rulers. Three settings in **Display** deal with that:
 
-- **Rulers** — **All axes** draws a ruler for every visible axis. **Focused curve** draws one ruler only: that of the trace in focus. The trace in focus is the first visible one until you pick another: click a trace on the plot, or its name in the legend. The traces on other axes stay on the plot, dimmed, each on its own scale.
+- **Rulers** — **All axes** draws a ruler for every visible axis. **Focused curve** draws one ruler only: that of the trace in focus. The trace in focus is the first visible one until you pick another: click a trace on the plot, or its name in the legend. The traces on other axes stay on the plot, dimmed, each on its own scale. With **All axes** a click on a trace on the plot does nothing.
 - **Colour rulers** — draws each ruler in the colour of its trace when every visible trace on that axis has the same colour.
 - **Tidy rulers** — short tick labels (very large and very small values in exponent form), labels that would overlap are left out, and the axis title sits at the top of the ruler instead of along it.
 

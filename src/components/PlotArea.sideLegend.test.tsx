@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 //
 // The side legend on a mounted plot: a table next to the chart wrapper, beside
-// it in a wide panel and below it in a narrow one; a row (or an entry of the
-// legend below the plot) puts its curve in focus, which moves the ruler when
-// Rulers is on "Focused curve"; and an image of the plot shows the chart's own
+// it in a wide panel and below it in a narrow one; a row puts its curve in
+// focus, which moves the ruler when Rulers is on "Focused curve", and in that
+// mode so does an entry of the legend below the plot (in any other mode that
+// click does nothing); and an image of the plot shows the chart's own
 // legend. Mounts SinglePlot over the fake-instance pattern of
 // PlotArea.focus.test.tsx.
 import { useState } from 'react';
@@ -273,6 +274,33 @@ describe('a plot with legend "side"', () => {
     expect(legend()!.dataset.sideLegend).toBe('beside');
   });
 
+  it('gives a row one line below the plot in a 590 px panel, two in a 280 px one or beside it', () => {
+    const { panel, legend } = mountPlot(makePlot());
+    resize(panel, 590);
+    expect(legend()!.dataset.legendLines).toBe('1');
+    resize(panel, 280);
+    expect(legend()!.dataset.sideLegend).toBe('below');
+    expect(legend()!.dataset.legendLines).toBe('2');
+    resize(panel, 1200);
+    expect(legend()!.dataset.legendLines).toBe('2');
+  });
+
+  it('is below the plot from the mount in a panel laid out 590 px wide', () => {
+    // The panel's width as the browser has it at mount, before any
+    // ResizeObserver reports: the chart is created in this layout.
+    const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(590);
+    try {
+      const { panel, legend } = mountPlot(makePlot());
+      expect(legend()!.dataset.sideLegend).toBe('below');
+      expect(panel.style.display).toBe('flex');
+      // And it still follows the observer afterwards.
+      resize(panel, 1200);
+      expect(legend()!.dataset.sideLegend).toBe('beside');
+    } finally {
+      clientWidth.mockRestore();
+    }
+  });
+
   it('follows the panel’s width, not the chart’s: moving the table cannot flip it back', () => {
     const { panel, wrap, legend } = mountPlot(makePlot());
     resize(panel, 1000);
@@ -341,8 +369,28 @@ describe('a click on an entry of the legend below the plot', () => {
     expect(rulers()).toEqual(['ax2']);
   });
 
+  it.each([
+    ['unset', undefined],
+    ['all axes', 'all' as const],
+  ])('with rulers %s does nothing: no focus moves, and no curve is toggled', (_n, mode) => {
+    const { chartEl, onFocusTrace, rulers } = mountPlot(
+      makePlot({ legendPlacement: undefined, rulers: mode })
+    );
+    const reachedChart = vi.fn();
+    chartEl.addEventListener('click', reachedChart);
+    act(() => fireChartEvent('mouseover', entry('PV:t2')));
+    fireEvent.click(chartEl);
+    // The chart never sees a click on an entry, in any mode
+    // (PlotArea.legendClick.test.tsx).
+    expect(reachedChart).not.toHaveBeenCalled();
+    expect(onFocusTrace).not.toHaveBeenCalled();
+    expect(rulers()).toEqual(['ax1', 'ax2']);
+  });
+
   it('control: a click anywhere else reaches the chart and moves no focus', () => {
-    const { chartEl, onFocusTrace } = mountPlot(makePlot({ legendPlacement: undefined }));
+    const { chartEl, onFocusTrace } = mountPlot(
+      makePlot({ legendPlacement: undefined, rulers: 'focus' })
+    );
     const reachedChart = vi.fn();
     chartEl.addEventListener('click', reachedChart);
     fireEvent.click(chartEl);

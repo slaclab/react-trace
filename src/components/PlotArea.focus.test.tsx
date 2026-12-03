@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 //
-// The curve in focus on a mounted plot: a click near a curve asks for it, the
-// zoom box and the pan still work, and with Rulers on "Focused curve" the
-// auto-scale badge and the axis band follow the axis in focus. Mounts
+// The curve in focus on a mounted plot, with Rulers on "Focused curve": a
+// click near a curve asks for it, the zoom box and the pan still work, and the
+// auto-scale badge and the axis band follow the axis in focus. In any other
+// mode a click in the plot area asks for nothing. Mounts
 // SinglePlot over the fake-instance pattern of AxisBadges.test.tsx.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
@@ -170,11 +171,21 @@ afterEach(() => {
 
 describe('a click in the plot area', () => {
   it.each([
-    ['all axes', {}],
-    ['the focused curve', { rulers: 'focus' as const }],
-  ])('puts the nearest curve in focus (rulers on %s)', (_name, extra) => {
+    ['unset', {}],
+    ['all axes', { rulers: 'all' as const }],
+    ['all axes, in pan mode', { rulers: 'all' as const, dragMode: 'pan' as const }],
+  ])('moves no focus and writes nothing with rulers %s', (_name, extra) => {
     const { wrap, onFocusTrace, onUpdateAxis } = mountPlot(makePlot(extra));
-    // A few px off t2's sample at (370, 100): the search is per sample.
+    // On t2's line, and on t1's.
+    click(wrap, 366, 104);
+    click(wrap, 270, 277);
+    expect(onFocusTrace).not.toHaveBeenCalled();
+    expect(onUpdateAxis).not.toHaveBeenCalled();
+  });
+
+  it('puts the nearest curve in focus', () => {
+    const { wrap, onFocusTrace, onUpdateAxis } = mountPlot(makePlot({ rulers: 'focus' }));
+    // A few px off t2's sample at (370, 100).
     click(wrap, 366, 104);
     expect(onFocusTrace).toHaveBeenCalledTimes(1);
     expect(onFocusTrace).toHaveBeenLastCalledWith('t2');
@@ -182,6 +193,22 @@ describe('a click in the plot area', () => {
     expect(onFocusTrace).toHaveBeenLastCalledWith('t1');
     // A click writes no axis.
     expect(onUpdateAxis).not.toHaveBeenCalled();
+  });
+
+  it('on the line between two samples puts that curve in focus', () => {
+    const { wrap, onFocusTrace } = mountPlot(makePlot({ rulers: 'focus' }));
+    // Both samples of t2 are 100 px away along its line.
+    click(wrap, 270, 103);
+    expect(onFocusTrace).toHaveBeenLastCalledWith('t2');
+    click(wrap, 270, 277);
+    expect(onFocusTrace).toHaveBeenLastCalledWith('t1');
+    expect(onFocusTrace).toHaveBeenCalledTimes(2);
+  });
+
+  it('on the dashed extension past the last sample puts that curve in focus', () => {
+    const { wrap, onFocusTrace } = mountPlot(makePlot({ rulers: 'focus' }));
+    click(wrap, 600, 102);
+    expect(onFocusTrace).toHaveBeenLastCalledWith('t2');
   });
 
   it('away from every curve changes nothing', () => {

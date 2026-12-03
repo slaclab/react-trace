@@ -35,7 +35,7 @@ import {
   stretchFactorX,
   type ProjectionInstance,
 } from '../plot/geometry';
-import { nearestPoint, type NearestSeries } from '../plot/nearestPoint';
+import { nearestCurve, type CurveSeries } from '../plot/nearestCurve';
 import { attachReadoutDrag, createReadoutDock, projectionArea } from '../plot/readoutDock';
 import { siteDefaults } from '../site/store';
 import type { OverlayHandle } from '../annotations/AnnotationLayer';
@@ -57,7 +57,7 @@ import {
 import { useTraceHostConfig } from '../tools/trace/drawing/useTraceHostConfig';
 import { legendPlacementOf, tracePlotView } from '../tools/trace/plotView';
 import { SideLegend } from '../plot/SideLegend';
-import { sideLegendStacks } from '../plot/sideLegendLayout';
+import { sideLegendOneLine, sideLegendStacks } from '../plot/sideLegendLayout';
 import { sideLegendRows } from './sideLegendRows';
 import type { PlotView } from '../plot/plotToggles';
 import { useTraceDrawingDocument } from '../tools/trace/drawing/document';
@@ -112,6 +112,7 @@ import {
   type GridBand,
 } from './axisHitTest';
 import { drawnTraces, focusedTrace, rulerSettings } from './effectiveRulers';
+import { extensionAnchor } from './traceGaps';
 import {
   notArchivedPvs,
   buildPlotOption,
@@ -543,6 +544,10 @@ export function SinglePlot({
   const sideLegendStacked = sideLegendShown && sideLegendStacks(panelWidth);
   const sideLegendBeside = sideLegendShown && !sideLegendStacked;
   const sideLegendRef = useLatest(sideLegendShown);
+  // Rulers on "Focused curve": a click on a curve, or on its entry in the
+  // legend below the plot, puts it in focus. In any other mode neither click
+  // is touched.
+  const focusMode = plot.rulers === 'focus';
   // The drawing rail stops pointerdown, so the wrapper's focus-on-press never
   // sees a rail press: arming focuses the root here.
   const focusPlotRoot = useCallback(() => {
@@ -655,11 +660,12 @@ export function SinglePlot({
   });
   // What a left-drag in the plot does (the strip's drag mode).
   const dragModeRef = useRef(tracePlotView(plot).drag);
-  // What a click in the plot area reads: the focus writer and the drawn
-  // curves' points, for the mount-once gesture surface.
+  // What a click in the plot area reads: the focus writer (none unless Rulers
+  // is on "Focused curve") and the drawn curves' lines, for the mount-once
+  // gesture surface.
   const focusClickRef = useRef<{
     onFocusTrace: ((traceId: string) => void) | undefined;
-    series: NearestSeries[];
+    series: CurveSeries[];
   }>({ onFocusTrace: undefined, series: [] });
   // The drawing host: Trace's config (built once per mount; live data read
   // through a ref, frames bumped on traceData) over a document adapting the
@@ -1024,13 +1030,14 @@ export function SinglePlot({
         onApplyXAxisRef.current?.({ ...xAxisRef.current });
       },
       dragMode: () => dragModeRef.current,
-      // A click in the plot area puts the nearest curve in focus.
+      // Rulers on "Focused curve": a click on or near a curve's line puts
+      // that curve in focus. In any other mode a click does nothing.
       click(_grid, x, y) {
         const { onFocusTrace: focus, series } = focusClickRef.current;
         const grid = projectionStore.get()?.gridAt(x, y);
         if (!focus || !grid) return;
-        const hit = nearestPoint(series, grid, x, y);
-        if (hit?.traceId !== undefined) focus(hit.traceId);
+        const hit = nearestCurve(series, grid, x, y);
+        if (hit !== null) focus(hit);
       },
       claimsPointer: (e) => drawingRef.current.host.claimsPointer(e),
       // The site's gesture choices (src/site), read at event time.
@@ -1212,12 +1219,24 @@ export function SinglePlot({
     };
     dragModeRef.current = tracePlotView(plot).drag;
     focusClickRef.current = {
-      onFocusTrace,
-      series: drawnTraces(plot).map((t) => ({
-        id: t.id,
-        axisId: t.axisId,
-        points: traceData.get(t.id) ?? [],
-      })),
+      onFocusTrace: focusMode ? onFocusTrace : undefined,
+      // Each curve as the chart draws it (plotOption.ts): stepped or direct,
+      // with its dashed now-extension.
+      series: drawnTraces(plot).map((t) => {
+        const points = traceData.get(t.id) ?? [];
+        const line = t.lineStyle !== 'none';
+        return {
+          id: t.id,
+          axisId: t.axisId,
+          points,
+          step: t.lineType === 'step',
+          line,
+          extension:
+            line && t.showExtensionLine !== false
+              ? extensionAnchor(t, points, archiveResults.get(t.id), liveResults.get(t.id))
+              : undefined,
+        };
+      }),
     };
     gridBandRef.current = { top: GRID_TOP, bottom: GRID_BOTTOM, left: gridLeft, right: gridRight };
     onUpdateAxisRef.current = onUpdateAxis;
@@ -1312,9 +1331,11 @@ export function SinglePlot({
     });
   };
   const legendMenu = useLatest(onLegend);
-  // A left-click on a legend entry toggles nothing and puts its curve in focus
-  // (`LegendMenu`, with `blockClick` on the chart host below).
+  // A left-click on a legend entry toggles nothing (`LegendMenu`, with
+  // `blockClick` on the chart host below). With Rulers on "Focused curve" it
+  // puts the entry's curve in focus; in any other mode it does nothing.
   const onLegendClick = (name: string) => {
+    if (!focusMode) return;
     const trace = plot.traces.find((t) => traceLabel(t, plot.traces) === name);
     if (trace) onFocusTrace?.(trace.id);
   };
@@ -1348,6 +1369,7 @@ export function SinglePlot({
         background: theme.bg,
       }}
       stacked={sideLegendStacked}
+      oneLine={sideLegendOneLine(panelWidth)}
     />
   ) : null;
   return (
@@ -1401,7 +1423,8 @@ export function SinglePlot({
           ref={chartHostRef}
           data-chart-host=""
           style={{ height: '100%', width: '100%' }}
-          // Swallows a left-click over a legend entry before the chart sees it.
+          // Swallows a left-click over a legend entry before the chart sees it
+          // (with Rulers on "Focused curve" the click moves focus instead).
           onClickCapture={(e) => legend.blockClick(e.nativeEvent)}
         >
           <CanopyChart
