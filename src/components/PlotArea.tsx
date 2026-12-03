@@ -83,6 +83,7 @@ import { useLatest } from '../workbench/useLatest';
 import { useContextMenu } from '../workbench/contextMenu/context';
 import { LegendMenu, quietLegendHover } from '../tools/contextMenu';
 import { TraceCursorContext, tracePointMenu } from '../tools/trace/menu';
+import { useElementHeight } from '../hooks/useElementHeight';
 import { useElementWidth } from '../hooks/useElementWidth';
 import type { PngSource } from '../io/exportPlotImage';
 import {
@@ -122,9 +123,9 @@ import { extensionAnchor } from './traceGaps';
 import {
   notArchivedPvs,
   buildPlotOption,
-  GRID_BOTTOM,
   GRID_TOP,
   plotLayout,
+  plotLegendLayout,
   useTraceData,
   useTraceSamples,
 } from './plotOption';
@@ -428,11 +429,6 @@ interface SinglePlotProps {
   /** Sets this plot's rulers or legend from its right-click menu. */
   onPlotLayout?: (patch: Partial<PlotLayout>) => void;
   /**
-   * This plot's position in the plot list. Embedded, only the first plot is
-   * saved in the tile; the status line of any other says so.
-   */
-  plotIndex?: number;
-  /**
    * The curve in focus (session only, no `Plot` field): with Rulers on
    * "Focused curve" its axis draws the one ruler. Absent, or naming a curve
    * that is not drawn, the first drawn curve is in focus.
@@ -440,6 +436,11 @@ interface SinglePlotProps {
   focusedTraceId?: string | null;
   /** Puts a curve in focus (a click near it in the plot area). */
   onFocusTrace?: (traceId: string) => void;
+  /**
+   * This plot's position in the plot list. Embedded, only the first plot is
+   * saved in the tile; the status line of any other says so.
+   */
+  plotIndex?: number;
 }
 
 /**
@@ -471,10 +472,10 @@ export function SinglePlot({
   onCommitAnnotations,
   onAnnotationsHidden,
   onPlotView,
-  plotIndex,
   onPlotLayout,
   focusedTraceId,
   onFocusTrace,
+  plotIndex,
 }: SinglePlotProps) {
   // The canopy-charts theme of the current canopy-shell colour mode, with
   // the drawing colours layered on (annotationTheme.ts).
@@ -493,9 +494,10 @@ export function SinglePlot({
   const [embedded] = useState(isEmbedded);
   const visibleAxes = plot.axes.filter((a) => a.visible);
   // Slots, sides and grid insets, under the plot's Rulers setting and the
-  // curve in focus (effectiveRulers.ts).
-  const layout = plotLayout(visibleAxes, railRight, rulerSettings(plot, focusedTraceId));
-  const { axisIndexMap, sideIndexMap, sideMap, gridLeft, gridRight } = layout;
+  // curve in focus (effectiveRulers.ts). The bottom inset is for a legend of
+  // one row; `layout` below has the measured one.
+  const baseLayout = plotLayout(visibleAxes, railRight, rulerSettings(plot, focusedTraceId));
+  const { axisIndexMap, sideIndexMap, sideMap, gridLeft, gridRight } = baseLayout;
   // The visible axes that draw a ruler, where the auto-scale badges sit. One
   // without only scales its curves.
   const rulerAxes = visibleAxes.filter((a) => sideMap.has(a.id));
@@ -548,10 +550,6 @@ export function SinglePlot({
   // instance created under it. `wrapCallbackRef` attaches it and follows its
   // width, which republishes the projection on a resize.
   const [wrapCallbackRef, width, wrapRef] = useElementWidth();
-  // The [data-chart-host] slot CanopyChart renders into. It holds the chart's
-  // DOM (and so its read-out box) at the wrapper's origin, for as long as the
-  // plot is mounted.
-  const chartHostRef = useRef<HTMLDivElement>(null);
   // The whole panel (chart, side legend, status line): its width decides
   // whether a side legend sits beside the plot or below it. It does not change
   // when the legend moves, so the choice cannot flip back and forth.
@@ -564,6 +562,10 @@ export function SinglePlot({
   // legend below the plot, puts it in focus. In any other mode neither click
   // is touched.
   const focusMode = plot.rulers === 'focus';
+  // The [data-chart-host] slot CanopyChart renders into. It holds the chart's
+  // DOM (and so its read-out box) at the wrapper's origin, for as long as the
+  // plot is mounted.
+  const chartHostRef = useRef<HTMLDivElement>(null);
   // The drawing rail stops pointerdown, so the wrapper's focus-on-press never
   // sees a rail press: arming focuses the root here.
   const focusPlotRoot = useCallback(() => {
@@ -573,6 +575,14 @@ export function SinglePlot({
   // wrapper computes, named only once it has loaded so the option changes
   // then and ECharts redraws with the real face.
   const chartFont = useChartFont(wrapRef);
+  const chartFontFamily = chartFont.ready ? chartFont.fontFamily : undefined;
+  // The legend below the plot, measured at the chart's size: the rows it wraps
+  // onto deepen the grid's bottom inset, in the option and in everything that
+  // reads the layout (projection, hit-testing, badges).
+  const height = useElementHeight(wrapRef);
+  const legendBox = plotLegendLayout(plot, liveResults, chartFontFamily, width, height);
+  const gridBottom = baseLayout.gridBottom + legendBox.extraInset;
+  const layout = { ...baseLayout, gridBottom };
 
   // Projection + cursor stores, one each per mount; the overlay, axis badges
   // and status line subscribe.
@@ -1200,9 +1210,12 @@ export function SinglePlot({
 
   // The resize path: a new wrapper width moves the grid, so republish. Declared
   // after the source install above so the mount-time bump already sees the layout.
+  // So does a legend that wraps onto another row: the grid's bottom edge moves
+  // with no resize, and the chart may have finished before the source above
+  // had the new inset.
   useEffect(() => {
     projectionStore.bump();
-  }, [width, projectionStore]);
+  }, [width, gridBottom, projectionStore]);
 
   // Publish per-axis metadata for the pointer listeners. The listener claims the
   // whole out-of-grid margin per side and slots it by sideIndex, so we only need
@@ -1254,7 +1267,7 @@ export function SinglePlot({
         };
       }),
     };
-    gridBandRef.current = { top: GRID_TOP, bottom: GRID_BOTTOM, left: gridLeft, right: gridRight };
+    gridBandRef.current = { top: GRID_TOP, bottom: gridBottom, left: gridLeft, right: gridRight };
     onUpdateAxisRef.current = onUpdateAxis;
     onApplyXAxisRef.current = onApplyXAxis;
     onViewWindowChangeRef.current = onViewWindowChange;
@@ -1297,7 +1310,8 @@ export function SinglePlot({
     liveResults,
     formulaResults,
     theme,
-    fontFamily: chartFont.ready ? chartFont.fontFamily : undefined,
+    fontFamily: chartFontFamily,
+    legend: legendBox,
     viewWindow: viewWindowNs,
     endMs,
     traceData,
