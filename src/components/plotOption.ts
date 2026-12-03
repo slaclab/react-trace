@@ -21,10 +21,17 @@ import { nsToMs, resolveTimeWindow, type TimeWindowNs } from '../api/time';
 import { tooltipOption, type ReadoutDock } from '../plot/readoutDock';
 import { lowerBound } from '../tools/trace/drawing/snap';
 import { LEGEND_MENU_OPTION } from '../tools/contextMenu';
+import { AXIS_BADGE_GAP, AXIS_BADGE_SIZE } from '../tools/trace/plot/AxisBadges';
 import { echartsLineType, echartsSymbol } from '../curveStyle';
 import { axisTitle } from '../embed/plotConfig';
 import { traceLabel } from '../traceLabel';
 import { AXIS_OFFSET } from './axisHitTest';
+import {
+  effectiveRulers,
+  rulerSettings,
+  type RulerSettings,
+  type RulerSide,
+} from './effectiveRulers';
 import {
   bandLineData,
   breaksOnGaps,
@@ -155,15 +162,49 @@ export const GRID_TOP = 40;
 export const GRID_BOTTOM = 60;
 // Gap between a pinned tooltip and the grid's top-right corner.
 const PIN_INSET = 8;
+/** Focus mode: the strength of a curve whose axis is not the one in focus. */
+export const UNFOCUSED_OPACITY = 0.35;
+
+/** Tidy rulers: the longest tick label, in characters. */
+export const TIDY_TICK_CHARS = 6;
+// Tidy rulers: the title runs level above its ruler, on the line over the
+// auto-scale badge, and is cut to the room one ruler has.
+const TIDY_TITLE_GAP = AXIS_BADGE_GAP + AXIS_BADGE_SIZE + 2;
+const TIDY_TITLE_WIDTH = AXIS_OFFSET - 8;
+
+/**
+ * A tick label of at most `TIDY_TICK_CHARS` characters: the value at the most
+ * significant digits (four at most) that fit, plain or in exponent form
+ * (`1.23e6`). Ticks closer together than the digits that fit can tell apart
+ * print the same label. Only a negative value with a three-digit exponent has
+ * no form that short.
+ */
+export function formatTidyTick(v: number): string {
+  if (!Number.isFinite(v)) return String(v);
+  if (v === 0) return '0';
+  let shortest = '';
+  for (let digits = 4; digits >= 1; digits--) {
+    const rounded = Number(v.toPrecision(digits));
+    for (const text of [String(rounded), rounded.toExponential()]) {
+      const label = text.replace('e+', 'e');
+      if (label.length <= TIDY_TICK_CHARS) return label;
+      shortest = label;
+    }
+  }
+  return shortest;
+}
 
 export interface PlotLayout {
   /** ECharts links series to axes by index: yAxis slot per visible axis id. */
   axisIndexMap: Map<string, number>;
   /**
    * Position of each visible axis that draws its ruler among the rulers on its
-   * side (left/right). An axis with `showRuler: false` has no entry.
+   * side (left/right). An axis without a ruler (effectiveRulers.ts) has no
+   * entry.
    */
   sideIndexMap: Map<string, number>;
+  /** The side each ruler is drawn on; the same keys as `sideIndexMap`. */
+  sideMap: Map<string, RulerSide>;
   gridTop: number;
   gridBottom: number;
   gridLeft: number;
@@ -199,11 +240,6 @@ export const AXIS_NAME_EXTENT = 14;
  */
 export const AXIS_NAME_CLEARANCE = 4;
 
-/** Whether `axis` draws its ruler (line, ticks, labels, title). */
-export function hasRuler(axis: Pick<Axis, 'showRuler'>): boolean {
-  return axis.showRuler !== false;
-}
-
 /**
  * Axis slots and grid insets for a plot's visible axes, in panel order. Every
  * visible axis takes a yAxis slot, so its curves keep its scale; only the ones
@@ -211,9 +247,14 @@ export function hasRuler(axis: Pick<Axis, 'showRuler'>): boolean {
  * `railRight` is the x of the drawing rail's right edge when the plot shows
  * one (0: no rail): the left gutter widens until the outermost left ruler's
  * name clears the rail, which floats over that gutter, or without one the
- * plot's left edge.
+ * plot's left edge. `rulers` is the plot's Rulers setting (`rulerSettings`);
+ * absent, every axis draws its own.
  */
-export function plotLayout(visibleAxes: readonly Axis[], railRight = 0): PlotLayout {
+export function plotLayout(
+  visibleAxes: readonly Axis[],
+  railRight = 0,
+  rulers?: RulerSettings
+): PlotLayout {
   const axisIndexMap = new Map<string, number>();
   visibleAxes.forEach((axis, idx) => {
     axisIndexMap.set(axis.id, idx);
@@ -222,17 +263,19 @@ export function plotLayout(visibleAxes: readonly Axis[], railRight = 0): PlotLay
   // Axes sharing a side (left/right) would otherwise stack at the same spot and
   // overlap, so we offset each one outward by its position within that side.
   const sideIndexMap = new Map<string, number>();
+  const sideMap = new Map<string, RulerSide>();
   let leftAxesCount = 0;
   let rightAxesCount = 0;
-  for (const axis of visibleAxes) {
-    if (!hasRuler(axis)) continue;
-    if (axis.orientation === 'right') sideIndexMap.set(axis.id, rightAxesCount++);
+  for (const { axis, side } of effectiveRulers(visibleAxes, rulers)) {
+    sideMap.set(axis.id, side);
+    if (side === 'right') sideIndexMap.set(axis.id, rightAxesCount++);
     else sideIndexMap.set(axis.id, leftAxesCount++);
   }
 
   return {
     axisIndexMap,
     sideIndexMap,
+    sideMap,
     gridTop: GRID_TOP,
     gridBottom: GRID_BOTTOM,
     gridLeft: gridLeftFor(leftAxesCount, railRight),
@@ -286,6 +329,12 @@ export interface PlotOptionInput {
    * follows the cursor, or keeps the top-right corner while pinned.
    */
   readoutDock?: ReadoutDock;
+  /**
+   * The curve in focus (session state, effectiveRulers.ts `focusedTrace`).
+   * Read only while the plot's Rulers is "Focused curve"; absent (the Code
+   * tab, pure tests) the first drawn curve is in focus.
+   */
+  focusedTraceId?: string | null;
   /**
    * The x of the drawing rail's right edge when the plot shows the rail
    * (`plotLayout`'s `railRight`); absent (the Code tab, no rail) is 0.
@@ -504,14 +553,29 @@ export function buildPlotOption({
   traceData: precomputed,
   samples: precomputedSamples,
   readoutDock,
+  focusedTraceId,
   railRight = 0,
 }: PlotOptionInput) {
   const visibleAxes = plot.axes.filter((a) => a.visible);
   const visibleTraces = plot.traces.filter((t) => t.visible);
   const labels = new Map(plot.traces.map((t) => [t.id, traceLabel(t, plot.traces)]));
-  const { axisIndexMap, sideIndexMap, gridLeft, gridRight } = plotLayout(visibleAxes, railRight);
+  const rulers = rulerSettings(plot, focusedTraceId);
+  const { axisIndexMap, sideIndexMap, sideMap, gridLeft, gridRight } = plotLayout(
+    visibleAxes,
+    railRight,
+    rulers
+  );
   // The axis whose ticks the horizontal gridlines follow: the first ruler.
-  const gridlineAxisId = visibleAxes.find(hasRuler)?.id;
+  const gridlineAxisId = visibleAxes.find((a) => sideMap.has(a.id))?.id;
+  // Focus mode: the curves of every other axis are dimmed (lines, min/max
+  // bands, extension lines), so the one ruler reads as the scale of the rest.
+  // INVALID markers and alarm tints keep their full strength.
+  const dimmed = (trace: PVTrace): boolean =>
+    rulers.mode === 'focus' &&
+    rulers.focusAxisId !== undefined &&
+    trace.axisId !== rulers.focusAxisId;
+  const dim = (trace: PVTrace, opacity: number): number =>
+    dimmed(trace) ? opacity * UNFOCUSED_OPACITY : opacity;
 
   // Pin the x-axis extent to the view window (it owns the visible range) so
   // the axis spans it even when archive data is sparse and clusters in a
@@ -580,6 +644,36 @@ export function buildPlotOption({
   const axisLabel = { ...axisStyle.axisLabel, fontFamily };
   const nameTextStyle = { ...axisStyle.nameTextStyle, fontFamily };
 
+  const tidy = plot.tidyRulers === true;
+  // Colour rulers: a ruler that carries one drawn curve (a formula counts)
+  // takes that curve's colour for its line, ticks, labels and title. A shared
+  // ruler, or one with no curve, keeps the theme's. Each helper returns
+  // nothing for those, so the option then has no extra key.
+  const rulerColor = (axis: Axis): string | undefined => {
+    if (plot.colorRulers !== true) return undefined;
+    const drawn = orderedTraces.filter((t) => t.axisId === axis.id);
+    return drawn.length === 1 ? drawn[0].color : undefined;
+  };
+  const rulerText = (axis: Axis) => {
+    const color = rulerColor(axis);
+    return color === undefined ? {} : { color };
+  };
+  const rulerLine = (axis: Axis) => {
+    const color = rulerColor(axis);
+    return color === undefined ? {} : { lineStyle: { ...axisStyle.axisLine.lineStyle, color } };
+  };
+  const rulerTicks = (axis: Axis) => {
+    const color = rulerColor(axis);
+    return color === undefined
+      ? {}
+      : {
+          axisTick: {
+            ...axisStyle.axisTick,
+            lineStyle: { ...axisStyle.axisTick.lineStyle, color },
+          },
+        };
+  };
+
   // CanopyChart takes an EChartsOption. `satisfies` checks the option against
   // it and types its literals and callbacks, while PlotOption keeps the exact
   // shape built here for the Code tab and the tests.
@@ -633,7 +727,7 @@ export function buildPlotOption({
             // An axis without a ruler stays in the option so its curves keep its
             // scale; it only stops drawing and, having no slot on its side, takes
             // no room in the grid margins.
-            show: hasRuler(axis),
+            show: sideMap.has(axis.id),
             // Intentionally no `id`: with replaceMerge, ECharts matches by id and
             // would pin a surviving axis back to its old slot index, leaving a
             // hole at the deleted slot. Series then point to that hole and ECharts
@@ -641,13 +735,20 @@ export function buildPlotOption({
             type: axis.logScale ? 'log' : 'value',
             name: axisTitle(axis),
             ...axisStyle,
-            nameTextStyle: { ...nameTextStyle, fontSize: 11 },
+            ...rulerTicks(axis),
+            nameTextStyle: { ...nameTextStyle, fontSize: 11, ...rulerText(axis) },
             // Run the title vertically alongside its own axis line so titles never
             // collide when multiple axes share a side. nameGap clears the labels.
-            nameLocation: 'middle',
-            nameRotate: 90,
-            nameGap: AXIS_NAME_GAP,
-            position: axis.orientation,
+            // Tidy rulers set it level above the ruler instead.
+            ...(tidy
+              ? {
+                  nameLocation: 'end' as const,
+                  nameRotate: 0,
+                  nameGap: TIDY_TITLE_GAP,
+                  nameTruncate: { maxWidth: TIDY_TITLE_WIDTH, ellipsis: '…' },
+                }
+              : { nameLocation: 'middle' as const, nameRotate: 90, nameGap: AXIS_NAME_GAP }),
+            position: sideMap.get(axis.id) ?? axis.orientation,
             offset: (sideIndexMap.get(axis.id) ?? 0) * AXIS_OFFSET,
             min: axis.autoScale ? undefined : axis.min,
             max: axis.autoScale ? undefined : axis.max,
@@ -655,11 +756,19 @@ export function buildPlotOption({
             axisLabel: {
               ...axisLabel,
               fontSize: plot.tickFontSize,
-              formatter: axis.autoScale ? formatAxisTick : spanTickFormatter(axis.min, axis.max),
+              // Tidy rulers cut every label short; else a set range rounds its
+              // edge labels to the span.
+              formatter: tidy
+                ? formatTidyTick
+                : axis.autoScale
+                  ? formatAxisTick
+                  : spanTickFormatter(axis.min, axis.max),
+              ...(tidy ? { hideOverlap: true } : {}),
+              ...rulerText(axis),
             },
             // ECharts hides axisLine on secondary y-axes by default; force it on so
             // every stacked axis shows its own vertical line next to its labels.
-            axisLine: { ...axisStyle.axisLine, show: true },
+            axisLine: { ...axisStyle.axisLine, show: true, ...rulerLine(axis) },
             splitLine: {
               // Horizontal gridlines are a property of the grid, not each axis: with
               // multiple Y axes on differing scales their ticks fall at different
@@ -722,7 +831,7 @@ export function buildPlotOption({
             data: seriesData(bandData.max, step, cut),
             stack: stackId,
             lineStyle: { opacity: 0 },
-            areaStyle: { color: trace.color, opacity: 0.18 },
+            areaStyle: { color: trace.color, opacity: dim(trace, 0.18) },
             symbol: 'none',
             showInLegend: false,
             tooltip: { show: false },
@@ -749,9 +858,11 @@ export function buildPlotOption({
             color: trace.color,
             width: trace.lineWidth,
             type: echartsLineType(trace.lineStyle),
-            opacity: trace.lineStyle === 'none' ? 0 : 1,
+            opacity: trace.lineStyle === 'none' ? 0 : dim(trace, 1),
           },
-          itemStyle: { color: trace.color },
+          itemStyle: dimmed(trace)
+            ? { color: trace.color, opacity: UNFOCUSED_OPACITY }
+            : { color: trace.color },
           symbol: trace.showSymbol ? echartsSymbol(trace.symbolShape) : 'none',
           symbolSize: trace.symbolSize,
           showSymbol: trace.showSymbol,
@@ -836,7 +947,7 @@ export function buildPlotOption({
                 color: trace.color,
                 width: trace.lineWidth,
                 type: 'dashed',
-                opacity: 0.7,
+                opacity: dim(trace, 0.7),
               },
               itemStyle: { color: trace.color },
               symbol: 'none',

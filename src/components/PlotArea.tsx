@@ -35,6 +35,7 @@ import {
   stretchFactorX,
   type ProjectionInstance,
 } from '../plot/geometry';
+import { nearestPoint, type NearestSeries } from '../plot/nearestPoint';
 import { attachReadoutDrag, createReadoutDock, projectionArea } from '../plot/readoutDock';
 import { siteDefaults } from '../site/store';
 import type { OverlayHandle } from '../annotations/AnnotationLayer';
@@ -101,11 +102,13 @@ import {
 } from '../plot/gestures';
 import {
   AXIS_OFFSET,
+  axisHitZonesOf,
   hitTestAxis,
   hitTestTimeBand,
   type AxisHitZone,
   type GridBand,
 } from './axisHitTest';
+import { drawnTraces, rulerSettings } from './effectiveRulers';
 import {
   notArchivedPvs,
   buildPlotOption,
@@ -261,6 +264,10 @@ export interface AnnotationChannel {
   onAnnotationsHidden?: (plotId: string, on: boolean) => void;
   /** Patches one plot's view settings (the strip's tooltip and drag mode). */
   onPlotView?: (plotId: string, patch: Partial<PlotView>) => void;
+  /** Each plot's curve in focus (TraceApp's `focusedTraceByPlot`); absent = the first drawn. */
+  focusedTraceByPlot?: ReadonlyMap<string, string>;
+  /** Puts a curve of `plotId` in focus. */
+  onFocusTrace?: (plotId: string, traceId: string) => void;
 }
 
 /** The drawing props of one plot's mount, from the channel (tab, grid, fullscreen, detached). */
@@ -278,6 +285,8 @@ export function annotationMountProps(
   | 'onCommitAnnotations'
   | 'onAnnotationsHidden'
   | 'onPlotView'
+  | 'focusedTraceId'
+  | 'onFocusTrace'
 > {
   const {
     onAnnotationPrefs,
@@ -285,6 +294,7 @@ export function annotationMountProps(
     onCommitAnnotations,
     onAnnotationsHidden,
     onPlotView,
+    onFocusTrace,
   } = channel;
   return {
     annotationsHidden: channel.annotationsHiddenPlotIds?.has(plotId) === true,
@@ -304,6 +314,8 @@ export function annotationMountProps(
       ? (on: boolean) => onAnnotationsHidden(plotId, on)
       : undefined,
     onPlotView: onPlotView ? (patch: Partial<PlotView>) => onPlotView(plotId, patch) : undefined,
+    focusedTraceId: channel.focusedTraceByPlot?.get(plotId) ?? null,
+    onFocusTrace: onFocusTrace ? (traceId: string) => onFocusTrace(plotId, traceId) : undefined,
   };
 }
 
@@ -401,6 +413,14 @@ interface SinglePlotProps {
    * saved in the tile; the status line of any other says so.
    */
   plotIndex?: number;
+  /**
+   * The curve in focus (session only, no `Plot` field): with Rulers on
+   * "Focused curve" its axis draws the one ruler. Absent, or naming a curve
+   * that is not drawn, the first drawn curve is in focus.
+   */
+  focusedTraceId?: string | null;
+  /** Puts a curve in focus (a click near it in the plot area). */
+  onFocusTrace?: (traceId: string) => void;
 }
 
 /**
@@ -433,6 +453,8 @@ export function SinglePlot({
   onAnnotationsHidden,
   onPlotView,
   plotIndex,
+  focusedTraceId,
+  onFocusTrace,
 }: SinglePlotProps) {
   // The canopy-charts theme of the current canopy-shell colour mode, with
   // the drawing colours layered on (annotationTheme.ts).
@@ -450,9 +472,13 @@ export function SinglePlot({
   // Embedded in a host tile (the page query does not change while mounted).
   const [embedded] = useState(isEmbedded);
   const visibleAxes = plot.axes.filter((a) => a.visible);
+  // Slots, sides and grid insets, under the plot's Rulers setting and the
+  // curve in focus (effectiveRulers.ts).
+  const layout = plotLayout(visibleAxes, railRight, rulerSettings(plot, focusedTraceId));
+  const { axisIndexMap, sideIndexMap, sideMap, gridLeft, gridRight } = layout;
   // The visible axes that draw a ruler, where the auto-scale badges sit. One
-  // with `showRuler: false` only scales its curves.
-  const rulerAxes = visibleAxes.filter((a) => a.showRuler !== false);
+  // without only scales its curves.
+  const rulerAxes = visibleAxes.filter((a) => sideMap.has(a.id));
   // One line-data map per result change, shared by the option builder and the
   // drawing overlay instead of recomputed on every render; the samples feed the
   // tooltip and the INVALID markers.
@@ -618,6 +644,12 @@ export function SinglePlot({
   });
   // What a left-drag in the plot does (the strip's drag mode).
   const dragModeRef = useRef(tracePlotView(plot).drag);
+  // What a click in the plot area reads: the focus writer and the drawn
+  // curves' points, for the mount-once gesture surface.
+  const focusClickRef = useRef<{
+    onFocusTrace: ((traceId: string) => void) | undefined;
+    series: NearestSeries[];
+  }>({ onFocusTrace: undefined, series: [] });
   // The drawing host: Trace's config (built once per mount; live data read
   // through a ref, frames bumped on traceData) over a document adapting the
   // AnnotationChannel props. The host owns the overlay's handle: the interior
@@ -977,6 +1009,14 @@ export function SinglePlot({
         onApplyXAxisRef.current?.({ ...xAxisRef.current });
       },
       dragMode: () => dragModeRef.current,
+      // A click in the plot area puts the nearest curve in focus.
+      click(_grid, x, y) {
+        const { onFocusTrace: focus, series } = focusClickRef.current;
+        const grid = projectionStore.get()?.gridAt(x, y);
+        if (!focus || !grid) return;
+        const hit = nearestPoint(series, grid, x, y);
+        if (hit?.traceId !== undefined) focus(hit.traceId);
+      },
       claimsPointer: (e) => drawingRef.current.host.claimsPointer(e),
       // The site's gesture choices (src/site), read at event time.
       prefs: () => siteDefaults().trace.plot,
@@ -1110,9 +1150,6 @@ export function SinglePlot({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the helpers read refs only
   }, [wrapRef]);
 
-  const layout = plotLayout(visibleAxes, railRight);
-  const { axisIndexMap, sideIndexMap, gridLeft, gridRight } = layout;
-
   // Install what the projection projects through (read on ready, finished and
   // resize). ProjectionInstance names getModel(), which ECharts' typings keep
   // private, hence the cast.
@@ -1133,16 +1170,7 @@ export function SinglePlot({
   // whole out-of-grid margin per side and slots it by sideIndex, so we only need
   // each axis's side and its position within that side here. An axis without a
   // ruler has no band to press.
-  const axisHitZones: AxisHitZone[] = visibleAxes
-    .filter((a) => a.showRuler !== false)
-    .map((axis) => ({
-      axisId: axis.id,
-      yAxisIndex: axisIndexMap.get(axis.id) ?? 0,
-      logScale: axis.logScale,
-      autoScale: axis.autoScale,
-      side: axis.orientation,
-      sideIndex: sideIndexMap.get(axis.id) ?? 0,
-    }));
+  const axisHitZones = axisHitZonesOf(visibleAxes, layout);
 
   // Sync the render-computed geometry + callback into refs the mount-once
   // pointer listeners read. Done in an effect (not during render) so ref writes
@@ -1163,11 +1191,19 @@ export function SinglePlot({
         slot: z.sideIndex,
       })),
       rulerless: visibleAxes
-        .filter((a) => a.showRuler === false)
+        .filter((a) => !sideMap.has(a.id))
         .map((a) => ({ id: a.id, dim: 'y', log: a.logScale, auto: a.autoScale })),
       indexOf: new Map(axisIndexMap),
     };
     dragModeRef.current = tracePlotView(plot).drag;
+    focusClickRef.current = {
+      onFocusTrace,
+      series: drawnTraces(plot).map((t) => ({
+        id: t.id,
+        axisId: t.axisId,
+        points: traceData.get(t.id) ?? [],
+      })),
+    };
     gridBandRef.current = { top: GRID_TOP, bottom: GRID_BOTTOM, left: gridLeft, right: gridRight };
     onUpdateAxisRef.current = onUpdateAxis;
     onApplyXAxisRef.current = onApplyXAxis;
@@ -1218,6 +1254,7 @@ export function SinglePlot({
     samples,
     readoutDock: docked ? readoutDock : undefined,
     railRight,
+    focusedTraceId,
   });
   // No curve highlights from its (selectable) legend entry (`LegendMenu`).
   const option: EChartsOption = { ...built, series: quietLegendHover(built.series) };
@@ -1330,7 +1367,7 @@ export function SinglePlot({
         <AxisBadges
           projectionStore={projectionStore}
           axes={rulerAxes}
-          layout={{ sideIndexMap, gridRight, axisOffset: AXIS_OFFSET }}
+          layout={{ sideIndexMap, sideMap, gridRight, axisOffset: AXIS_OFFSET }}
           theme={theme}
           onUpdateAxis={onUpdateAxis}
         />
